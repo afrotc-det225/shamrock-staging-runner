@@ -13,10 +13,12 @@ permissions:
   contents: write
 jobs:
   repository:
+    environment: staging-website
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Claim and check one staging proposal
+        id: prepare
         env:
           RUNNER_REPO_TOKEN: ${{ github.token }}
         shell: bash
@@ -42,9 +44,11 @@ jobs:
           sha=$(jq -er '.patch.commit | select(test("^[a-f0-9]{40}$"))' job.json)
           jq .patch job.json >patch.json
           result=false
-          if [[ "$(jq -r .operation job.json)" == "publish" ]]; then
+          operation=$(jq -r .operation job.json)
+          fetch_source() { git -C source fetch -q https://github.com/afrotc-det225/shamrock.git "$sha" 2>/dev/null || git -C source fetch -q https://github.com/afrotc-det225/shamrock-staging-runner.git "$sha"; }
+          if [[ "$operation" == "publish" || "$operation" == "release" ]]; then
             git init -q source
-            git -C source fetch -q https://github.com/afrotc-det225/shamrock.git "$sha"
+            fetch_source
             git -C source checkout -q --detach FETCH_HEAD
             set +e
             (
@@ -66,21 +70,65 @@ jobs:
           NODE
               fi
               git add --update
+              export GIT_AUTHOR_DATE="$(git show -s --format=%aI HEAD)" GIT_COMMITTER_DATE="$(git show -s --format=%aI HEAD)"
               git -c user.name="SHAMROCK staging" -c user.email="staging@users.noreply.github.com" commit --quiet -m "Apply tested staging proposal"
               git push -q "https://x-access-token:${RUNNER_REPO_TOKEN}@github.com/afrotc-det225/shamrock-staging-runner.git" "HEAD:refs/heads/proposals/$id"
+              if [[ "$operation" == "release" ]]; then
+                revision=$(git rev-parse HEAD)
+                git init -q ../publisher
+                git -C ../publisher fetch -q https://github.com/afrotc-det225/shamrock-staging-runner.git "$GITHUB_SHA"
+                git -C ../publisher checkout -q --detach FETCH_HEAD
+                volume="shamrock-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+                docker volume create "$volume" >/dev/null
+                cleanup() { docker volume rm -f "$volume" >/dev/null; }
+                trap cleanup EXIT
+                flags=(--rm --cap-drop=ALL --security-opt=no-new-privileges --memory=2g --cpus=2 --pids-limit=256 -v "$volume:/build" -w /build)
+                git update-ref refs/heads/candidate "$revision"
+                git bundle create - refs/heads/candidate | docker run -i "${flags[@]}" node:26-bookworm sh -ec 'cat >/tmp/input.bundle && git clone -q -b candidate /tmp/input.bundle . && npm ci --no-audit && npm --prefix apps/admin ci --no-audit'
+                docker run "${flags[@]}" --network=none node:26-bookworm sh -ec 'npm --prefix apps/admin run build:domain && npm --prefix apps/admin run build && npm --prefix apps/admin run build:hosted -- --release'
+                # Read only generated release files. The publisher does not execute candidate code.
+                container=$(docker create -v "$volume:/build:ro" node:26-bookworm true)
+                mkdir -p ../output/.build/admin ../output/apps/admin
+                docker cp "$container:/build/apps/admin/dist" ../output/apps/admin/dist
+                docker cp "$container:/build/.build/admin/hosted-worker.mjs" ../output/.build/admin/
+                docker cp "$container:/build/.build/admin/hosted-release.json" ../output/.build/admin/
+                docker rm "$container" >/dev/null
+                echo "$revision" > ../output/revision
+                echo "$sha" > ../output/base
+              fi
             ) >publish.log 2>&1
             rc=$?
             set -e
             if [[ "$rc" == "0" ]]; then result=true; fi
           else
           git init -q source
-          if git -C source fetch --quiet https://github.com/afrotc-det225/shamrock.git "$sha" &&
+          if fetch_source &&
              git -C source checkout --quiet --detach FETCH_HEAD &&
              (cd source && node scripts/test-codex-job.mjs ../patch.json) >test.log 2>&1; then
             result=true
           fi
           fi
+          if [[ "$operation" == "release" && "$result" == "true" ]]; then
+            echo "website=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           jq -n --arg id "$id" --argjson passed "$result" '{id:$id,passed:$passed}' >result.json
           curl -fsS -H "Authorization: Bearer $(identity)" -H 'Content-Type: application/json' \
             --data-binary @result.json "$api/finish" > /dev/null
           test "$result" = true
+
+      - name: Publish the approved website update
+        if: steps.prepare.outputs.website == 'true'
+        env:
+          WEBSITE_ACCOUNT: ${{ vars.WEBSITE_ACCOUNT }}
+          WEBSITE_TOKEN: ${{ secrets.WEBSITE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/output"
+          passed=false
+          if node ../publisher/website-release.mjs "$(cat base)" "$(cat revision)"; then passed=true; fi
+          jwt=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=shamrock-staging-repository-tests" | jq -er .value)
+          jq -n --arg id "$(jq -er .id ../job.json)" --argjson passed "$passed" '{id:$id,passed:$passed}' |
+            curl -fsS -H "Authorization: Bearer $jwt" -H 'Content-Type: application/json' --data-binary @- https://shamrock.det225.workers.dev/api/repository-runner/finish >/dev/null
+          test "$passed" = true
