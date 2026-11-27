@@ -51,6 +51,9 @@ jobs:
               set -e
               cd source
               set -e
+              if [[ -f scripts/apply-reviewed-proposal.mjs ]]; then
+                node scripts/apply-reviewed-proposal.mjs < ../patch.json
+              else
               node --input-type=module <<'NODE'
           import fs from "node:fs";
           import assert from "node:assert/strict";
@@ -61,6 +64,7 @@ jobs:
           assert.ok(p.before && base.split(p.before).length===2);
           fs.writeFileSync(p.path,base.replace(p.before,()=>p.after));
           NODE
+              fi
               git add --update
               git -c user.name="SHAMROCK staging" -c user.email="staging@users.noreply.github.com" commit --quiet -m "Apply tested staging proposal"
               git push -q "https://x-access-token:${RUNNER_REPO_TOKEN}@github.com/afrotc-det225/shamrock-staging-runner.git" "HEAD:refs/heads/proposals/$id"
