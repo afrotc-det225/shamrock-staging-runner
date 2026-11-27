@@ -10,12 +10,15 @@ on:
     - cron: '3,13,23,33,43,53 * * * *'
 permissions:
   id-token: write
+  contents: write
 jobs:
   repository:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Claim and check one staging proposal
+        env:
+          RUNNER_REPO_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -39,11 +42,39 @@ jobs:
           sha=$(jq -er '.patch.commit | select(test("^[a-f0-9]{40}$"))' job.json)
           jq .patch job.json >patch.json
           result=false
+          if [[ "$(jq -r .operation job.json)" == "publish" ]]; then
+            git init -q source
+            git -C source fetch -q https://github.com/afrotc-det225/shamrock.git "$sha"
+            git -C source checkout -q --detach FETCH_HEAD
+            set +e
+            (
+              set -e
+              cd source
+              set -e
+              node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          import assert from "node:assert/strict";
+          import {areas} from "./apps/admin/hosted/maintenance.mjs";
+          const p=JSON.parse(fs.readFileSync("../patch.json","utf8"));
+          assert.ok(Object.hasOwn(areas,p.area) && areas[p.area]===p.path);
+          const base=fs.readFileSync(p.path,"utf8");
+          assert.ok(p.before && base.split(p.before).length===2);
+          fs.writeFileSync(p.path,base.replace(p.before,()=>p.after));
+          NODE
+              git add --update
+              git -c user.name="SHAMROCK staging" -c user.email="staging@users.noreply.github.com" commit --quiet -m "Apply tested staging proposal"
+              git push -q "https://x-access-token:${RUNNER_REPO_TOKEN}@github.com/afrotc-det225/shamrock-staging-runner.git" "HEAD:refs/heads/proposals/$id"
+            ) >publish.log 2>&1
+            rc=$?
+            set -e
+            if [[ "$rc" == "0" ]]; then result=true; fi
+          else
           git init -q source
           if git -C source fetch --quiet https://github.com/afrotc-det225/shamrock.git "$sha" &&
              git -C source checkout --quiet --detach FETCH_HEAD &&
              (cd source && node scripts/test-codex-job.mjs ../patch.json) >test.log 2>&1; then
             result=true
+          fi
           fi
           jq -n --arg id "$id" --argjson passed "$result" '{id:$id,passed:$passed}' >result.json
           curl -fsS -H "Authorization: Bearer $(identity)" -H 'Content-Type: application/json' \
