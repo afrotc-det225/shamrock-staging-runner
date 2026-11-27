@@ -1,6 +1,11 @@
 name: Check staging proposal
 on:
   workflow_dispatch:
+    inputs:
+      diagnostic:
+        type: boolean
+        default: false
+        description: Run a public fictional fixture on the released source
   schedule:
     - cron: '3,13,23,33,43,53 * * * *'
 permissions:
@@ -21,6 +26,13 @@ jobs:
             curl --silent --show-error --fail -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
               "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=shamrock-staging-repository-tests" | jq -er .value
           }
+          if [[ "${{ inputs.diagnostic }}" == "true" ]]; then
+            git clone -q --single-branch --branch feat/semester-cohort-planner https://github.com/afrotc-det225/shamrock.git source
+            cd source
+            jq -n --arg commit "$(git rev-parse HEAD)" '{area:"Excusal queue",path:"apps/admin/src/attendance-events.mjs",commit:$commit,before:"export function currentExcusalRequests(snapshot) {",after:"export function currentExcusalRequests(snapshot) { if (snapshot == null) return [];"}' >../patch.json
+            node scripts/test-codex-job.mjs ../patch.json
+            exit
+          fi
           curl -fsS -X POST -H "Authorization: Bearer $(identity)" "$api/claim" -o job.json
           if jq -e '. == null' job.json >/dev/null; then exit 0; fi
           id=$(jq -er .id job.json)
