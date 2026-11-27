@@ -20,9 +20,25 @@ assert.equal(binding('APP_ORIGIN').text,'https://shamrock.det225.workers.dev');
 const rel=JSON.parse(fs.readFileSync('.build/admin/hosted-release.json'));assert.equal(rel.dirty,false);
 assert.equal(rel.sourceCommit,revision);
 const liveCommit=old.annotations['workers/message']?.match(/^SHAMROCK site ([a-f0-9]{12})$/)?.[1];
-if(liveCommit===revision.slice(0,12)){console.log('The approved revision is already live.');process.exit(0);}
+const hash=value=>crypto.createHash('sha256').update(value).digest('hex');
+const site='https://shamrock.det225.workers.dev';
+async function verifyWebsite(){
+  const home=await fetch(site+'/',{redirect:'manual',cache:'no-store'});
+  assert.equal(home.status,200);
+  assert.equal(hash(Buffer.from(await home.arrayBuffer())),rel.assets['/index.html']);
+  const asset=Object.keys(rel.assets).find(path=>path.startsWith('/assets/index-') && path.endsWith('.js'));
+  assert.ok(asset);
+  const served=await fetch(site+asset,{redirect:'manual'});
+  assert.equal(served.status,200);
+  assert.equal(hash(Buffer.from(await served.arrayBuffer())),rel.assets[asset]);
+  const health=await fetch(site+'/health',{redirect:'manual'});
+  assert.equal(health.status,200);
+  assert.equal((await health.json()).controlStore.ready,true);
+  assert.equal((await fetch(site+'/api/state?profile=attendance',{redirect:'manual'})).status,401);
+}
+if(liveCommit===revision.slice(0,12)){await verifyWebsite();process.exit(0);}
 assert.equal(liveCommit,parent.slice(0,12),'Website has changed since testing');
-const hash=v=>crypto.createHash('sha256').update(v).digest('hex');const manifest={},byHash={};
+const manifest={},byHash={};
 for(const [p,h]of Object.entries(rel.assets)){assert.match(p,/^\/(?:assets\/)?[a-zA-Z0-9_.-]+$/);const file='apps/admin/dist'+p;assert.equal(fs.realpathSync(file),process.cwd()+'/'+file);const buf=fs.readFileSync(file);assert.equal(hash(buf),h);if(p.startsWith('/_'))continue; const k=h.slice(0,32);manifest[p]={hash:k,size:buf.length};byHash[k]=[p,buf];}
 assert.equal(fs.readFileSync('apps/admin/dist/_headers','utf8'),rt.assets.raw_headers);
 const session=await req(panel+'/assets-upload-session',{method:'POST',body:{manifest}});let jwt=session.jwt;
@@ -36,9 +52,17 @@ f.append('metadata',new Blob([JSON.stringify(meta)],{type:'application/json'}));
 const next=(await req(panel+'/versions',{method:'POST',body:f})).id;const check=await req(panel+'/versions/'+next);const all=new Map(check.resources.bindings.map(b=>[b.name,b]));assert.equal(all.size,merged.length);for(const b of bindings)assert.deepEqual(all.get(b.name),b);assert.deepEqual(await deps(),active);
 await req(panel+'/deployments',{method:'POST',body:{strategy:'percentage',versions:[{version_id:next,percentage:100}]}});
 assert.equal((await deps())[0].version_id,next);
-const response=await fetch('https://shamrock.det225.workers.dev/index.html',{redirect:'manual',cache:'no-store'});
-if(response.ok){assert.equal(hash(Buffer.from(await response.arrayBuffer())),rel.assets['/index.html']);}
-else assert.ok([302,303].includes(response.status) && new URL(response.headers.get('location'), 'https://shamrock.det225.workers.dev').pathname.startsWith('/auth/'));
-const asset=Object.keys(rel.assets).find(path=>path.startsWith('/assets/index-') && path.endsWith('.js'));
-const served=await fetch('https://shamrock.det225.workers.dev'+asset);
-assert.equal(served.status,200);assert.equal(hash(Buffer.from(await served.arrayBuffer())),rel.assets[asset]);
+for(let attempt=1;attempt<=4;attempt++){
+  try{await verifyWebsite();break;}
+  catch(error){
+    if(attempt===4){
+      const serving=await deps();
+      if(serving.length===1 && serving[0].percentage===100 && serving[0].version_id===next){
+        await req(panel+'/deployments',{method:'POST',body:{strategy:'percentage',versions:active}});
+        assert.deepEqual(await deps(),active);
+      }
+      throw Error('The website did not pass its live checks.');
+    }
+    await new Promise(resolve=>setTimeout(resolve,3000));
+  }
+}
