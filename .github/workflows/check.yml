@@ -1,0 +1,39 @@
+name: Check staging proposal
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '3,13,23,33,43,53 * * * *'
+permissions:
+  id-token: write
+jobs:
+  repository:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Claim and check one staging proposal
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          api=https://shamrock.det225.workers.dev/api/repository-runner
+          identity() {
+            curl --silent --show-error --fail -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=shamrock-staging-repository-tests" | jq -er .value
+          }
+          curl -fsS -X POST -H "Authorization: Bearer $(identity)" "$api/claim" -o job.json
+          if jq -e '. == null' job.json >/dev/null; then exit 0; fi
+          id=$(jq -er .id job.json)
+          sha=$(jq -er '.patch.commit | select(test("^[a-f0-9]{40}$"))' job.json)
+          jq .patch job.json >patch.json
+          result=false
+          git init -q source
+          if git -C source fetch --quiet https://github.com/afrotc-det225/shamrock.git "$sha" &&
+             git -C source checkout --quiet --detach FETCH_HEAD &&
+             (cd source && node scripts/test-codex-job.mjs ../patch.json) >test.log 2>&1; then
+            result=true
+          fi
+          jq -n --arg id "$id" --argjson passed "$result" '{id:$id,passed:$passed}' >result.json
+          curl -fsS -H "Authorization: Bearer $(identity)" -H 'Content-Type: application/json' \
+            --data-binary @result.json "$api/finish" > /dev/null
+          test "$result" = true
