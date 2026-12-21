@@ -1,5 +1,7 @@
 name: Publish approved SHAMROCK website
 on:
+  schedule:
+    - cron: '7,17,27,37,47,57 * * * *'
   workflow_dispatch:
     inputs:
       verify_only:
@@ -41,3 +43,27 @@ jobs:
             throw Error("Unexpected production target");
           console.log("Verified production site, database and generation.");
           JS
+      - name: Use the reviewed Node runtime
+        if: github.event_name == 'schedule' || !inputs.verify_only
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Fetch the trusted publisher at the reviewed commit
+        if: github.event_name == 'schedule' || !inputs.verify_only
+        env:
+          REVIEWED_SOURCE: 08e4c3490483d2b189458386db72066ac077d98a
+        run: |
+          set -euo pipefail
+          git init -q publisher
+          git -C publisher fetch -q --no-tags --depth=1 https://github.com/afrotc-det225/shamrock.git "$REVIEWED_SOURCE"
+          test "$(git -C publisher rev-parse FETCH_HEAD)" = "$REVIEWED_SOURCE"
+          git -C publisher checkout --quiet --detach FETCH_HEAD
+      - name: Process one owner-approved production update
+        if: github.event_name == 'schedule' || !inputs.verify_only
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.WEBSITE_ACCOUNT }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.WEBSITE_TOKEN }}
+          WEBSITE_PUBLISHER_KEY: ${{ secrets.WEBSITE_PUBLISHER_KEY }}
+          SHAMROCK_PRODUCTION_DATABASE_ID: ${{ vars.SHAMROCK_PRODUCTION_DATABASE_ID }}
+        run: node publisher/scripts/publish-assistant-website.mjs
