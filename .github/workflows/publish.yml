@@ -24,13 +24,20 @@ jobs:
         with:
           node-version: '26'
           package-manager-cache: false
-      - name: Build a disposable public fixture without production credentials
+      - name: Verify both public addresses from the deployment network
         run: |
           set -euo pipefail
           git init -q source
           git -C source fetch -q --no-tags https://github.com/afrotc-det225/shamrock.git "$REVIEWED_SOURCE"
           git -C source checkout -q --detach FETCH_HEAD
           test "$(git -C source rev-parse HEAD)" = "$REVIEWED_SOURCE"
+          git init -q
+          git fetch -q --no-tags --depth=1 https://github.com/afrotc-det225/shamrock-staging-runner.git "$GITHUB_SHA"
+          git show FETCH_HEAD:verify-hosts.mjs >verify-hosts.mjs
+          node verify-hosts.mjs
+      - name: Build a disposable public fixture without production credentials
+        run: |
+          set -euo pipefail
           id=00000000-0000-4000-8000-000000000001
           printf '%s' 'export const fixture = true;' >source/apps/admin/src/WebsiteFixture.jsx
           git -C source add apps/admin/src/WebsiteFixture.jsx
