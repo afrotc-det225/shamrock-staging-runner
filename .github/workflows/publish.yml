@@ -1,0 +1,43 @@
+name: Publish approved SHAMROCK website
+on:
+  workflow_dispatch:
+    inputs:
+      verify_only:
+        description: Check the production target without claiming or deploying a change
+        type: boolean
+        default: true
+permissions: {}
+concurrency:
+  group: approved-production-website
+  cancel-in-progress: false
+jobs:
+  website:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: staging-website
+    timeout-minutes: 25
+    steps:
+      - name: Verify existing production target
+        env:
+          WEBSITE_ACCOUNT: ${{ vars.WEBSITE_ACCOUNT }}
+          WEBSITE_TOKEN: ${{ secrets.WEBSITE_TOKEN }}
+          EXPECTED_DB: ${{ vars.SHAMROCK_PRODUCTION_DATABASE_ID }}
+        run: |
+          node --input-type=module <<'JS'
+          const {WEBSITE_ACCOUNT:account, WEBSITE_TOKEN:token, EXPECTED_DB:db}=process.env;
+          if(!token || !db || !/^[a-f0-9]{32}$/.test(account)) throw Error("Missing website configuration");
+          const get=async path=>{
+            const res=await fetch("https://api.cloudflare.com/client/v4/accounts/"+account+"/workers/scripts/shamrock/"+path,
+              {redirect:"error",headers:{authorization:"Bearer "+token}});
+            if(!res.ok) throw Error("Cloudflare permission check failed ("+res.status+")");
+            return (await res.json()).result;
+          };
+          const current=(await get("deployments")).deployments[0].versions;
+          if(current.length!==1 || current[0].percentage!==100) throw Error("Release in progress");
+          const bindings=(await get("versions/"+current[0].version_id)).resources.bindings;
+          const find=name=>bindings.find(b=>b.name===name);
+          if(find("ENVIRONMENT")?.text!=="production" || find("DB")?.id!==db ||
+             find("APP_ORIGIN")?.text!=="https://shamrock.det225.workers.dev" || find("GENERATION")?.text!=="2")
+            throw Error("Unexpected production target");
+          console.log("Verified production site, database and generation.");
+          JS
