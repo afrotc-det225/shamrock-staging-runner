@@ -52,7 +52,7 @@ jobs:
       - name: Fetch the trusted publisher at the reviewed commit
         if: github.event_name == 'schedule' || !inputs.verify_only
         env:
-          REVIEWED_SOURCE: 67840eec8a3732917e3664adac0ad7c6d6392c72
+          REVIEWED_SOURCE: ed246abf45d8ff53bba6e84f2a2b57df1e5c032e
         run: |
           set -euo pipefail
           git init -q publisher
