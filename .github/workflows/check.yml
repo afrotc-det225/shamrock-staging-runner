@@ -33,7 +33,7 @@ jobs:
           }
           if [[ "${{ inputs.diagnostic }}" == "true" ]]; then
             git init -q source
-            git -C source fetch -q --no-tags https://github.com/afrotc-det225/shamrock.git 08e4c3490483d2b189458386db72066ac077d98a
+            git -C source fetch -q --no-tags https://github.com/afrotc-det225/shamrock.git 67840eec8a3732917e3664adac0ad7c6d6392c72
             git -C source checkout -q --detach FETCH_HEAD
             cd source
             jq -n --arg commit "$(git rev-parse HEAD)" '{area:"Excusal queue",path:"apps/admin/src/attendance-events.mjs",commit:$commit,before:"export function currentExcusalRequests(snapshot) {",after:"export function currentExcusalRequests(snapshot) { if (snapshot == null) return [];"}' >../patch.json
