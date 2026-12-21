@@ -1,4 +1,4 @@
-name: Check staging proposal
+name: Check SHAMROCK proposal
 on:
   workflow_dispatch:
     inputs:
@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Claim and check one staging proposal
+      - name: Claim and check one proposal
         id: prepare
         env:
           RUNNER_REPO_TOKEN: ${{ github.token }}
@@ -32,7 +32,9 @@ jobs:
               "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=shamrock-staging-repository-tests" | jq -er .value
           }
           if [[ "${{ inputs.diagnostic }}" == "true" ]]; then
-            git clone -q --single-branch --branch feat/semester-cohort-planner https://github.com/afrotc-det225/shamrock.git source
+            git init -q source
+            git -C source fetch -q --no-tags https://github.com/afrotc-det225/shamrock.git 08e4c3490483d2b189458386db72066ac077d98a
+            git -C source checkout -q --detach FETCH_HEAD
             cd source
             jq -n --arg commit "$(git rev-parse HEAD)" '{area:"Excusal queue",path:"apps/admin/src/attendance-events.mjs",commit:$commit,before:"export function currentExcusalRequests(snapshot) {",after:"export function currentExcusalRequests(snapshot) { if (snapshot == null) return [];"}' >../patch.json
             node scripts/test-codex-job.mjs ../patch.json
@@ -71,7 +73,7 @@ jobs:
               fi
               git add --update
               export GIT_AUTHOR_DATE="$(git show -s --format=%aI HEAD)" GIT_COMMITTER_DATE="$(git show -s --format=%aI HEAD)"
-              git -c user.name="SHAMROCK staging" -c user.email="staging@users.noreply.github.com" commit --quiet -m "Apply tested staging proposal"
+              git -c user.name="SHAMROCK Assistant" -c user.email="staging@users.noreply.github.com" commit --quiet -m "Apply tested SHAMROCK proposal"
               git push -q "https://x-access-token:${RUNNER_REPO_TOKEN}@github.com/afrotc-det225/shamrock-staging-runner.git" "HEAD:refs/heads/proposals/$id"
               if [[ "$operation" == "release" ]]; then
                 revision=$(git rev-parse HEAD)
