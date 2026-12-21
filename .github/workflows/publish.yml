@@ -5,14 +5,49 @@ on:
   workflow_dispatch:
     inputs:
       verify_only:
-        description: Check the production target without claiming or deploying a change
+        description: Verify the target and rehearse an isolated build without claiming a change
         type: boolean
         default: true
 permissions: {}
+env:
+  REVIEWED_SOURCE: ed246abf45d8ff53bba6e84f2a2b57df1e5c032e
 concurrency:
   group: approved-production-website
   cancel-in-progress: false
 jobs:
+  rehearsal:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.verify_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Build a disposable public fixture without production credentials
+        run: |
+          set -euo pipefail
+          git init -q source
+          git -C source fetch -q --no-tags https://github.com/afrotc-det225/shamrock.git "$REVIEWED_SOURCE"
+          git -C source checkout -q --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$REVIEWED_SOURCE"
+          id=00000000-0000-4000-8000-000000000001
+          printf '%s' 'export const fixture = true;' >source/apps/admin/src/WebsiteFixture.jsx
+          git -C source add apps/admin/src/WebsiteFixture.jsx
+          git -C source -c user.name=Fixture -c user.email=fixture@invalid commit -qm Fixture
+          git -C source branch "proposals/$id"
+          export HOME="$RUNNER_TEMP/fixture" FIXTURE_REVISION="$(git -C source rev-parse HEAD)"
+          mkdir -p "$HOME" output
+          git config --global "url.file://$PWD/source.insteadOf" https://github.com/afrotc-det225/shamrock-staging-runner.git
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import {buildWebsite} from "./source/scripts/assistant-website-build.mjs";
+          const path="apps/admin/src/WebsiteFixture.jsx";
+          const patch={commit:process.env.REVIEWED_SOURCE,edits:[{area:path,path,before:"",after:"export const fixture = true;"}]};
+          const build=buildWebsite("output",{id:"00000000-0000-4000-8000-000000000001",patch});
+          assert.equal(build.revision,process.env.FIXTURE_REVISION);
+          console.log("Verified a disposable Worker and",build.assets.size,"website assets.");
+          JS
   website:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -51,8 +86,6 @@ jobs:
           package-manager-cache: false
       - name: Fetch the trusted publisher at the reviewed commit
         if: github.event_name == 'schedule' || !inputs.verify_only
-        env:
-          REVIEWED_SOURCE: ed246abf45d8ff53bba6e84f2a2b57df1e5c032e
         run: |
           set -euo pipefail
           git init -q publisher
