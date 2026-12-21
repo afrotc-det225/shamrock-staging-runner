@@ -17,7 +17,8 @@ for(const path of new Set(paths)){
 for(const origin of [upstreamOrigin,publicOrigin]){
   for(const path of ["/",...new Set(paths),"/health","/api/state?profile=attendance"]){
     const reply=await fetch(origin+path,options);
-    console.log(origin,path,reply.status);
+    console.log(origin,path,reply.status,reply.headers.get("cf-mitigated")==="challenge"?"edge challenge":"no challenge");
+    if(reply.status===403)continue;
     if(path==="/health"){console.log("Ready",(await reply.json()).controlStore?.ready===true);continue;}
     if(path.startsWith("/api/"))continue;
     const bytes=Buffer.from(await reply.arrayBuffer());
