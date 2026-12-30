@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PUBLISHER: 8cb6ef2170924f7b34466e7f9067c782e20fab75
+  PUBLISHER: 2efd5d8656fd1915e0609f354143adfa80bbf5b8
 
 jobs:
   plan:
